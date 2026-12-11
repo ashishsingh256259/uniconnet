@@ -48,13 +48,18 @@ async function run(action) {
   finally{busy=false;}
 }
 function resetSession() {
-  generation++; session=null; profile=null; isTeacher=false; activeContact=0; ids.clear(); drafts.clear(); nextId=1;
+  generation++; session=null; profile=null; isTeacher=false; activeContact=0; doubtFilter='all'; ids.clear(); drafts.clear(); nextId=1;
   for(const a of [doubts,notices,polls,contacts,resources]) a.length=0;
   el('liveAuth').hidden=false; el('app').hidden=true; el('authPassword').value='';
   for(const id of ['doubtsList','noticesList','pollsList','dmContacts','dmMessages','resourcesGrid','dmChatHeader','recentLive']) el(id).replaceChildren();
   for(const id of ['dmInput','doubtQuestion','noticeTitle','noticeText','pollQuestion','pollOptions','globalSearch','aiInput','authPassword']) el(id).value='';
   document.querySelectorAll('.modal-backdrop').forEach(m=>m.classList.remove('open'));
   closeAI(); el('aiMessages').replaceChildren();
+  for(const stat of document.querySelectorAll('#page-dashboard .stat-num'))stat.textContent='—';
+  for(const id of ['roleName','roleLabel','sidebarName','sidebarAvatar','sidebarSub','welcomeMsg','liveStatus'])el(id).textContent='';
+  el('postNoticeBtn').style.display='none';el('createPollBtn').style.display='none';el('addResourceBtn').hidden=true;
+  el('dmInput').disabled=true;
+  el('doubtAnon').checked=false;el('noticePinned').checked=false;
 }
 async function authenticate(register) {
   const email=values('authEmail'),password=el('authPassword').value,name=values('authName');
