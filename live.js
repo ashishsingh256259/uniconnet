@@ -9,10 +9,16 @@ const timeLabel = t => new Date(t).toLocaleString();
 const replaceRows = (target, rows) => target.splice(0,target.length,...rows);
 function notify(message) { el('liveStatus').textContent = message; }
 async function request(path, options = {}, token = session?.access_token) {
-  const response = await fetch(API + path, {...options, headers: {apikey: PUBLIC_KEY, 'Content-Type':'application/json', ...(token ? {Authorization:'Bearer '+token} : {}), ...options.headers}});
-  const raw = await response.text();
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),12000);
+  let response,raw;
+  try{
+    response=await fetch(API+path,{...options,signal:controller.signal,headers:{apikey:PUBLIC_KEY,'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{}),...options.headers}});
+    raw=await response.text();
+  }catch(e){throw new Error(e.name==='AbortError'?'Connection timed out. Check your connection and retry.':'Unable to connect. Please retry.');}
+  finally{clearTimeout(timer);}
   let data; try { data = raw ? JSON.parse(raw) : null; } catch { throw new Error('Unexpected server response'); }
-  if (!response.ok) throw new Error(data?.message || data?.msg || data?.error_description || 'Request failed ('+response.status+')');
+  if(!response.ok){const error=new Error(data?.message||data?.msg||data?.error_description||'Request failed ('+response.status+')');error.status=response.status;throw error;}
   return data;
 }
 async function ensureSession() {
@@ -26,7 +32,10 @@ async function ensureSession() {
   }
   await refreshing;
 }
-function setSession(data) { session = {...data,expiresAt:Date.now()+Number(data.expires_in||3600)*1000}; }
+function setSession(data) {
+ if(!data?.access_token||!data?.refresh_token||!data?.user?.id)throw new Error('Invalid authentication response');
+ session={...data,expiresAt:Date.now()+Number(data.expires_in||3600)*1000};
+}
 async function db(path,method='GET',body,representation=false) {
   await ensureSession();
   return request('/rest/v1/'+path,{method, ...(body===undefined?{}:{body:JSON.stringify(body)}), headers:{Prefer:representation?'return=representation':'return=minimal'}});
@@ -34,14 +43,14 @@ async function db(path,method='GET',body,representation=false) {
 async function run(action) {
   if(busy) return;
   busy=true; notify('Working…');
-  try { await action(); notify('Saved / updated'); }
+  try { await action(); }
   catch(e){notify(e.message); alert(e.message);}
   finally{busy=false;}
 }
 function resetSession() {
-  generation++; session=null; profile=null; isTeacher=false;
+  generation++; session=null; profile=null; isTeacher=false; activeContact=0; ids.clear(); nextId=1;
   for(const a of [doubts,notices,polls,contacts,resources]) a.length=0;
-  el('liveAuth').hidden=false; el('app').hidden=true;
+  el('liveAuth').hidden=false; el('app').hidden=true; el('authPassword').value='';
   for(const id of ['doubtsList','noticesList','pollsList','dmContacts','dmMessages','resourcesGrid','dmChatHeader','recentLive']) el(id).replaceChildren();
   for(const id of ['dmInput','doubtQuestion','noticeTitle','noticeText','pollQuestion','pollOptions','globalSearch','aiInput','authPassword']) el(id).value='';
   document.querySelectorAll('.modal-backdrop').forEach(m=>m.classList.remove('open'));
@@ -70,16 +79,21 @@ async function authenticate(register) {
     el('roleToggle').textContent='Sign out'; el('sidebarName').textContent=profile.display_name;
     el('sidebarAvatar').textContent=profile.display_name.slice(0,2).toUpperCase(); el('sidebarSub').textContent=profile.role;
     el('welcomeMsg').textContent='Welcome, '+profile.display_name+'!';
-    el('authPassword').value=''; await loadAll();
-    el('liveAuth').hidden=true;el('app').hidden=false;notify('Connected to UniConnect');
-    goto('dashboard',document.querySelector('.nav-item')); 
+    el('authPassword').value='';
+    el('liveAuth').hidden=true;el('app').hidden=false;
+    goto('dashboard',document.querySelector('.nav-item'));
+    notify('Signed in. Loading your workspace…');
+    try{await loadAll();notify('Connected to UniConnect');}
+    catch(e){notify('Signed in, but workspace refresh failed. Use Refresh to retry.');} 
   }catch(e){resetSession();el('authStatus').textContent=e.message;}finally{busy=false;}
 }
 async function signOut(){
-  if(busy)return; busy=true;
-  try{if(session)await request('/auth/v1/logout',{method:'POST'});}
-  catch(e){el('authStatus').textContent='Local session cleared; server logout failed.';}
-  finally{resetSession();busy=false;}
+ if(busy)return;busy=true;
+ const token=session?.access_token;
+ resetSession();el('authStatus').textContent='Signed out on this device.';
+ try{if(token)await request('/auth/v1/logout?scope=local',{method:'POST'},token);}
+ catch{el('authStatus').textContent='Signed out locally; server logout could not be confirmed.';}
+ finally{busy=false;}
 }
 const ids = new Map();let nextId=1;
 function localId(uuid){if(!ids.has(uuid))ids.set(uuid,nextId++);return ids.get(uuid);}
@@ -89,7 +103,7 @@ async function loadAll(){
  db('profiles?select=id,display_name,role'),db('doubts?select=id,public_author_id,anonymous,question,subject,status,created_at&order=created_at.desc'),
  db('replies?select=id,doubt_id,author_id,body,created_at&order=created_at.asc'),db('notices?select=*&order=created_at.desc'),
  db('polls?select=*&order=created_at.desc'),db('poll_options?select=*'),db('poll_votes?select=*'),db('doubt_votes?select=*'),
- db('rpc/vote_totals','POST',{}),db('messages?select=*&order=created_at.asc'),db('resources?select=*&order=created_at.desc'),db('rpc/my_doubt_ids','POST',{})]);
+ db('rpc/vote_totals','POST',{}),db('messages?select=id,sender_id,recipient_id,body,created_at&order=created_at.desc,id.desc&limit=100'),db('resources?select=*&order=created_at.desc'),db('rpc/my_doubt_ids','POST',{})]);
  if(epoch!==generation||profile?.id!==owner)return;
  const names=new Map(people.map(p=>[p.id,p.display_name]));const name=id=>names.get(id)||'Unknown user';
  const count=new Map(totals.map(t=>[t.kind+':'+t.item_id,Number(t.total)]));
@@ -97,7 +111,7 @@ async function loadAll(){
  replaceRows(notices,news.map(n=>({id:localId(n.id),title:n.title,text:n.body,pinned:n.pinned,author:name(n.author_id),time:timeLabel(n.created_at),category:'General',icon:'📢'})));
  replaceRows(polls,ps.map(p=>{const options=opts.filter(o=>o.poll_id===p.id);const selected=votes.find(v=>v.poll_id===p.id);const idx=options.findIndex(o=>o.id===selected?.option_id);return{id:localId(p.id),dbid:p.id,q:p.question,author:name(p.author_id),subject:'General',active:p.active,options:options.map(o=>o.label),optionIds:options.map(o=>o.id),votes:options.map(o=>count.get('poll:'+o.id)||0),myVote:idx<0?null:idx,owner:p.author_id===owner};}));
  const active=contacts[activeContact]?.dbid;
- replaceRows(contacts,people.filter(p=>p.id!==owner).map(p=>({dbid:p.id,name:p.display_name,initials:p.display_name.slice(0,2).toUpperCase(),color:'linear-gradient(135deg,#6c63ff,#a78bfa)',online:false,msgs:ms.filter(m=>m.sender_id===p.id||m.recipient_id===p.id).map(m=>({mine:m.sender_id===owner,text:m.body,time:timeLabel(m.created_at)}))})));
+ replaceRows(contacts,people.filter(p=>p.id!==owner).map(p=>({dbid:p.id,name:p.display_name,initials:p.display_name.slice(0,2).toUpperCase(),color:'linear-gradient(135deg,#6c63ff,#a78bfa)',online:false,msgs:ms.filter(m=>m.sender_id===p.id||m.recipient_id===p.id).map(m=>({id:m.id,mine:m.sender_id===owner,text:m.body,time:timeLabel(m.created_at),created:m.created_at})).reverse()})));
  activeContact=Math.max(0,contacts.findIndex(c=>c.dbid===active));
  replaceRows(resources,rs.map(r=>({name:r.title,url:r.url,subject:r.subject,type:'Link',size:'',icon:'📄',tag:'tag-blue'})));
  const stats=document.querySelectorAll('#page-dashboard .stat-num');[doubts.length,doubts.filter(d=>d.status==='answered').length,notices.length,polls.filter(p=>p.active).length].forEach((v,i)=>{if(stats[i])stats[i].textContent=v;});
@@ -107,7 +121,23 @@ async function loadAll(){
  renderDoubts();renderNotices();renderPolls();renderDM();renderResources();
 }
 const pick=(rows,id)=>{const row=rows.find(r=>r.id===id);if(!row)throw new Error('Item not found');return row;};
-async function writeAndReload(path,method,body){await db(path,method,body);await loadAll();}
+async function writeAndReload(path,method,body){
+ await db(path,method,body);
+ notify('Saved.');
+ try{await loadAll();}catch{notify('Saved, but refresh failed. Use Refresh; do not submit again.');}
+}
+async function refreshMessages(){
+ const owner=profile?.id,epoch=generation;if(!owner)return;
+ // Fetch only the newest message page; no unrelated polls or doubts on DM polling.
+ const rows=await db('messages?select=id,sender_id,recipient_id,body,created_at&order=created_at.desc,id.desc&limit=100');
+ if(epoch!==generation||profile?.id!==owner)return;
+ for(const c of contacts){
+  const merged=new Map(c.msgs.filter(m=>m.id).map(m=>[m.id,m]));
+  for(const m of rows)if(m.sender_id===c.dbid||m.recipient_id===c.dbid)merged.set(m.id,{id:m.id,mine:m.sender_id===owner,text:m.body,time:timeLabel(m.created_at),created:m.created_at});
+  c.msgs=[...merged.values()].sort((a,b)=>a.created.localeCompare(b.created)||a.id.localeCompare(b.id));
+ }
+ renderDM();
+}
 Object.assign(window,{
  toggleRole:signOut,
  submitDoubt:()=>run(async()=>{const question=values('doubtQuestion');if(!question)return;await writeAndReload('doubts','POST',{author_id:profile.id,question,subject:values('doubtSubject'),anonymous:el('doubtAnon').checked});el('doubtQuestion').value='';el('doubtAnon').checked=false;closeModal('modalDoubt');}),
@@ -126,9 +156,9 @@ Object.assign(window,{
 });
 el('authForm').addEventListener('submit',e=>{e.preventDefault();authenticate(false);});
 el('signUpBtn').addEventListener('click',()=>authenticate(true));
-el('refreshBtn').addEventListener('click',()=>run(loadAll));
+el('refreshBtn').addEventListener('click',()=>run(async()=>{await loadAll();notify('Workspace refreshed.');}));
 el('addResourceBtn').addEventListener('click',()=>run(async()=>{if(!isTeacher)throw new Error('Faculty only');const title=prompt('Resource title'),url=prompt('HTTPS resource URL'),subject=prompt('Subject');if(!title||!url||!subject)return;if(new URL(url).protocol!=='https:')throw new Error('HTTPS links only');await writeAndReload('resources','POST',{author_id:profile.id,title,url,subject});}));
 resetSession();
 
 // Near-real-time polling; never overwrite an open form or an in-progress mutation.
-setInterval(async()=>{if(!profile||busy||currentPage!=='dm'||document.hidden)return;busy=true;try{await loadAll();}catch(e){notify(e.message);}finally{busy=false;}},15000);
+setInterval(async()=>{if(!profile||busy||currentPage!=='dm'||document.hidden)return;busy=true;try{await refreshMessages();}catch(e){notify('Message refresh failed. Use Refresh to retry.');}finally{busy=false;}},15000);
