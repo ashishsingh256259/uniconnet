@@ -760,7 +760,7 @@
                 <div style="font-size:12px;color:var(--text2);display:flex;align-items:center;gap:5px"><div class="dm-online"></div> Online</div>
               </div>
             </div>
-            <div class="dm-messages" id="dmMessages"></div>
+            <button type="button" id="olderMessagesBtn" class="btn btn-ghost" style="margin:8px;align-self:center">Load earlier messages</button><div class="dm-messages" id="dmMessages"></div>
             <div class="dm-input-row">
               <input class="dm-input" placeholder="Type a message…" id="dmInput" onkeydown="if(event.key==='Enter')sendDM()">
               <button class="btn btn-primary btn-sm" onclick="sendDM()">Send</button>
