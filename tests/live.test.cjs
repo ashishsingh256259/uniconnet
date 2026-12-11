@@ -18,8 +18,8 @@ test('public key only; no browser AI provider request',()=>{
 });
 test('initial boot is safe with no session',()=>{
  const elements=new Map();
- const document={getElementById(id){if(!elements.has(id))elements.set(id,{hidden:false,value:'',textContent:'',classList:{remove(){}},replaceChildren(){},addEventListener(){}});return elements.get(id);},querySelectorAll(){return [];}};
- const context=vm.createContext({document,window:{},setInterval(){},closeAI(){},doubts:[],notices:[],polls:[],contacts:[],resources:[],isTeacher:false,activeContact:0});
+ const document={getElementById(id){if(!elements.has(id))elements.set(id,{hidden:false,value:'',textContent:'',style:{},classList:{remove(){}},replaceChildren(){},addEventListener(){}});return elements.get(id);},querySelectorAll(){return [];}};
+ const context=vm.createContext({document,window:{},setInterval(){},closeAI(){},doubts:[],notices:[],polls:[],contacts:[],resources:[],isTeacher:false,activeContact:0,doubtFilter:'all'});
  new vm.Script(js).runInContext(context);
  assert.equal(elements.get('app').hidden,true);
  assert.equal(elements.get('liveAuth').hidden,false);
@@ -49,4 +49,12 @@ test('confirmed writes are not reported as failed when reload fails',async()=>{
 });
 test('API timeout covers response read and clears timer',()=>{
  assert.match(js,/new AbortController/);assert.match(js,/signal:controller.signal/);assert.match(js,/finally\{clearTimeout\(timer\)/);
+});
+
+test('reset removes prior dashboard identity and faculty controls',()=>{
+ const elements=new Map(),stat={textContent:'27'};
+ const document={getElementById(id){if(!elements.has(id))elements.set(id,{hidden:false,value:'old',textContent:'old',style:{},classList:{remove(){}},replaceChildren(){},addEventListener(){}});return elements.get(id);},querySelectorAll(q){return q.includes('.stat-num')?[stat]:[];}};
+ const context=vm.createContext({document,window:{},setInterval(){},closeAI(){},doubts:[],notices:[],polls:[],contacts:[],resources:[],isTeacher:true,activeContact:3,doubtFilter:'mine'});
+ new vm.Script(js).runInContext(context);
+ assert.equal(stat.textContent,'—');assert.equal(elements.get('roleName').textContent,'');assert.equal(elements.get('postNoticeBtn').style.display,'none');assert.equal(elements.get('dmInput').disabled,true);assert.equal(context.doubtFilter,'all');
 });
