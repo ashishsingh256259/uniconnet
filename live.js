@@ -48,7 +48,7 @@ async function run(action) {
   finally{busy=false;}
 }
 function resetSession() {
-  generation++; session=null; profile=null; isTeacher=false; activeContact=0; ids.clear(); nextId=1;
+  generation++; session=null; profile=null; isTeacher=false; activeContact=0; ids.clear(); drafts.clear(); nextId=1;
   for(const a of [doubts,notices,polls,contacts,resources]) a.length=0;
   el('liveAuth').hidden=false; el('app').hidden=true; el('authPassword').value='';
   for(const id of ['doubtsList','noticesList','pollsList','dmContacts','dmMessages','resourcesGrid','dmChatHeader','recentLive']) el(id).replaceChildren();
@@ -96,6 +96,7 @@ async function signOut(){
  finally{busy=false;}
 }
 const ids = new Map();let nextId=1;
+const drafts=new Map();
 function localId(uuid){if(!ids.has(uuid))ids.set(uuid,nextId++);return ids.get(uuid);}
 async function loadAll(){
  const owner=profile.id, epoch=generation;
@@ -111,7 +112,8 @@ async function loadAll(){
  replaceRows(notices,news.map(n=>({id:localId(n.id),title:n.title,text:n.body,pinned:n.pinned,author:name(n.author_id),time:timeLabel(n.created_at),category:'General',icon:'📢'})));
  replaceRows(polls,ps.map(p=>{const options=opts.filter(o=>o.poll_id===p.id);const selected=votes.find(v=>v.poll_id===p.id);const idx=options.findIndex(o=>o.id===selected?.option_id);return{id:localId(p.id),dbid:p.id,q:p.question,author:name(p.author_id),subject:'General',active:p.active,options:options.map(o=>o.label),optionIds:options.map(o=>o.id),votes:options.map(o=>count.get('poll:'+o.id)||0),myVote:idx<0?null:idx,owner:p.author_id===owner};}));
  const active=contacts[activeContact]?.dbid;
- replaceRows(contacts,people.filter(p=>p.id!==owner).map(p=>({dbid:p.id,name:p.display_name,initials:p.display_name.slice(0,2).toUpperCase(),color:'linear-gradient(135deg,#6c63ff,#a78bfa)',online:false,msgs:ms.filter(m=>m.sender_id===p.id||m.recipient_id===p.id).map(m=>({id:m.id,mine:m.sender_id===owner,text:m.body,time:timeLabel(m.created_at),created:m.created_at})).reverse()})));
+ const prior=new Map(contacts.map(c=>[c.dbid,c.msgs]));
+ replaceRows(contacts,people.filter(p=>p.id!==owner).map(p=>({dbid:p.id,name:p.display_name,initials:p.display_name.slice(0,2).toUpperCase(),color:'linear-gradient(135deg,#6c63ff,#a78bfa)',online:false,msgs:mergeMessages(prior.get(p.id)||[],ms.filter(m=>m.sender_id===p.id||m.recipient_id===p.id),owner)})));
  activeContact=Math.max(0,contacts.findIndex(c=>c.dbid===active));
  replaceRows(resources,rs.map(r=>({name:r.title,url:r.url,subject:r.subject,type:'Link',size:'',icon:'📄',tag:'tag-blue'})));
  const stats=document.querySelectorAll('#page-dashboard .stat-num');[doubts.length,doubts.filter(d=>d.status==='answered').length,notices.length,polls.filter(p=>p.active).length].forEach((v,i)=>{if(stats[i])stats[i].textContent=v;});
@@ -126,17 +128,23 @@ async function writeAndReload(path,method,body){
  notify('Saved.');
  try{await loadAll();}catch{notify('Saved, but refresh failed. Use Refresh; do not submit again.');}
 }
-async function refreshMessages(){
- const owner=profile?.id,epoch=generation;if(!owner)return;
- // Fetch only the newest message page; no unrelated polls or doubts on DM polling.
- const rows=await db('messages?select=id,sender_id,recipient_id,body,created_at&order=created_at.desc,id.desc&limit=100');
+function mergeMessages(previous,rows,owner){
+ const merged=new Map(previous.filter(m=>m.id).map(m=>[m.id,m]));
+ for(const m of rows)merged.set(m.id,{id:m.id,mine:m.sender_id===owner,text:m.body,time:timeLabel(m.created_at),created:m.created_at});
+ return [...merged.values()].sort((a,b)=>a.created.localeCompare(b.created)||a.id.localeCompare(b.id));
+}
+async function refreshMessages(older=false){
+ const owner=profile?.id,epoch=generation,contact=contacts[activeContact];if(!owner||!contact)return;
+ const peer=contact.dbid;
+ const filter='or=(and(sender_id.eq.'+owner+',recipient_id.eq.'+peer+'),and(sender_id.eq.'+peer+',recipient_id.eq.'+owner+'))';
+ const first=contact.msgs[0];
+ const cursor=older&&first?'&and=(or(created_at.lt.'+encodeURIComponent(first.created)+',and(created_at.eq.'+encodeURIComponent(first.created)+',id.lt.'+first.id+')))':'';
+ const rows=await db('messages?select=id,sender_id,recipient_id,body,created_at&'+filter+cursor+'&order=created_at.desc,id.desc&limit=100');
  if(epoch!==generation||profile?.id!==owner)return;
- for(const c of contacts){
-  const merged=new Map(c.msgs.filter(m=>m.id).map(m=>[m.id,m]));
-  for(const m of rows)if(m.sender_id===c.dbid||m.recipient_id===c.dbid)merged.set(m.id,{id:m.id,mine:m.sender_id===owner,text:m.body,time:timeLabel(m.created_at),created:m.created_at});
-  c.msgs=[...merged.values()].sort((a,b)=>a.created.localeCompare(b.created)||a.id.localeCompare(b.id));
- }
+ const current=contacts.find(c=>c.dbid===peer);if(!current)return;
+ current.msgs=mergeMessages(current.msgs,rows,owner);
  renderDM();
+ if(older)notify(rows.length?'Earlier messages loaded.':'No earlier messages found.');
 }
 Object.assign(window,{
  toggleRole:signOut,
@@ -147,15 +155,24 @@ Object.assign(window,{
  submitNotice:()=>run(async()=>{if(!isTeacher)throw new Error('Faculty only');const title=values('noticeTitle'),body=values('noticeText');if(!title||!body)return;await writeAndReload('notices','POST',{author_id:profile.id,title,body,pinned:el('noticePinned').checked});el('noticeTitle').value='';el('noticeText').value='';closeModal('modalNotice');}),
  submitPoll:()=>run(async()=>{if(!isTeacher)throw new Error('Faculty only');const question_text=values('pollQuestion'),choices=values('pollOptions').split(',').map(s=>s.trim()).filter(Boolean);if(!question_text||choices.length<2)throw new Error('Enter question and at least two choices');await writeAndReload('rpc/create_poll','POST',{question_text,choices});el('pollQuestion').value='';el('pollOptions').value='';closeModal('modalPoll');}),
  votePoll:(id,i)=>run(async()=>{const p=pick(polls,id);if(!p.active||p.myVote!==null)return;await writeAndReload('poll_votes','POST',{poll_id:p.dbid,option_id:p.optionIds[i],voter_id:profile.id});}),
- sendDM:()=>run(async()=>{const body=values('dmInput'),recipient=contacts[activeContact];if(!body||!recipient)return;await writeAndReload('messages','POST',{sender_id:profile.id,recipient_id:recipient.dbid,body});el('dmInput').value='';}),
+ sendDM:()=>run(async()=>{
+ const body=values('dmInput'),recipient=contacts[activeContact];if(!body||!recipient)return;
+ await db('messages','POST',{sender_id:profile.id,recipient_id:recipient.dbid,body});
+ if(drafts.get(recipient.dbid)===body||drafts.get(recipient.dbid)?.trim()===body)drafts.delete(recipient.dbid);
+ if(contacts[activeContact]?.dbid===recipient.dbid&&el('dmInput').value.trim()===body)el('dmInput').value='';
+ notify('Message saved.');
+ try{await refreshMessages();}catch{notify('Message saved. Refresh to view it; do not resend.');}
+}),
  filterContacts:q=>{const term=q.toLowerCase();[...el('dmContacts').children].forEach((item,i)=>item.hidden=!contacts[i]?.name.toLowerCase().includes(term));},
- selectContact:i=>{if(!contacts[i])return;activeContact=i;renderDM();},
+ selectContact:i=>{if(!contacts[i]||busy)return;activeContact=i;el('dmInput').value=drafts.get(contacts[i].dbid)||'';renderDM();run(async()=>{await refreshMessages();notify('Conversation updated.');});},
  renderMessages:()=>{const c=contacts[activeContact];el('dmChatHeader').textContent=c?c.name:'No contacts yet';el('dmMessages').replaceChildren();for(const m of c?.msgs||[]){const div=document.createElement('div');div.className='msg '+(m.mine?'mine':'theirs');const bubble=document.createElement('div');bubble.className='msg-bubble';bubble.textContent=m.text;const time=document.createElement('div');time.className='msg-time';time.textContent=m.time;div.append(bubble,time);el('dmMessages').append(div);}el('dmInput').disabled=!c;el('dmMessages').scrollTop=el('dmMessages').scrollHeight;},
  renderResources:()=>{el('resourcesGrid').replaceChildren();for(const r of resources){let url;try{url=new URL(r.url);}catch{continue;}if(url.protocol!=='https:')continue;const a=document.createElement('a');a.className='resource-card';a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';a.textContent='📄 '+r.name+' · '+r.subject;el('resourcesGrid').append(a);}},
  sendAI:()=>{const text=values('aiInput');if(!text)return;el('aiInput').value='';const messagesEl=el('aiMessages');for(const [role,content] of [['user',text],['bot','AI provider is not configured. Search the doubts or resource library for academic help.']]){const div=document.createElement('div');div.className='ai-msg '+role;const bubble=document.createElement('div');bubble.className='ai-bubble';bubble.textContent=content;div.append(bubble);messagesEl.append(div);}},
 });
 el('authForm').addEventListener('submit',e=>{e.preventDefault();authenticate(false);});
 el('signUpBtn').addEventListener('click',()=>authenticate(true));
+el('dmInput').addEventListener('input',()=>{const c=contacts[activeContact];if(c)drafts.set(c.dbid,el('dmInput').value);});
+el('olderMessagesBtn').addEventListener('click',()=>run(()=>refreshMessages(true)));
 el('refreshBtn').addEventListener('click',()=>run(async()=>{await loadAll();notify('Workspace refreshed.');}));
 el('addResourceBtn').addEventListener('click',()=>run(async()=>{if(!isTeacher)throw new Error('Faculty only');const title=prompt('Resource title'),url=prompt('HTTPS resource URL'),subject=prompt('Subject');if(!title||!url||!subject)return;if(new URL(url).protocol!=='https:')throw new Error('HTTPS links only');await writeAndReload('resources','POST',{author_id:profile.id,title,url,subject});}));
 resetSession();
