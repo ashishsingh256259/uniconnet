@@ -12,7 +12,7 @@ Create a student account, confirm the email if required by Supabase, then sign i
 
 - Email/password auth, profile roles, anonymous doubts, replies and upvotes.
 - Faculty notices and polls; one vote per user per poll.
-- Participant-only direct messages; DM refresh every 15 seconds when the page is visible.
+- Participant-only direct messages; Conversation-scoped DM refresh every 15 seconds when visible, with earlier-message pagination and in-memory per-contact drafts.
 - Faculty resource links, authenticated dashboard counts, manual refresh.
 - Row-level access policies and private anonymous author lookup.
 - Run `node --test tests/*.test.cjs` for static and JavaScript regression tests. SQL permission checks were exercised on the configured database in a rolled-back transaction.
@@ -25,3 +25,5 @@ Create a student account, confirm the email if required by Supabase, then sign i
 - The generative AI provider is not configured. The frontend does not call a model provider or expose an API secret.
 - Full live email-delivery, browser workflow and multi-user acceptance tests must be completed before production use.
 
+
+Requests time out after 12 seconds. Successful sign-in is independent of the initial workspace refresh, and acknowledged writes are not reported as failed merely because the subsequent refresh fails. If a network timeout occurs before acknowledgment, verify whether the write was saved before repeating it. Supabase free-project pauses can interrupt all live features; restore the existing project rather than recreating its schema. Sessions and drafts are intentionally in-memory only.
